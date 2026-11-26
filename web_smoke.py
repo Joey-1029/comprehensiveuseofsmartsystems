@@ -1,29 +1,17 @@
 """Run the Web acceptance checks against an isolated SeekDB instance."""
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
 import pylibseekdb as db
 
-from web import create_app, g, query, store_password
+from web import create_app
 
 
 def run():
     app = create_app(db.connect, "test-only", lambda connection, term: [1, 9])
     app.testing = True
-    with app.app_context():
-        g.db = db.connect()
-        try:
-            for name in ("schema.sql", "seed.sql"):
-                for statement in Path(__file__).with_name(name).read_text(encoding="utf-8").split(";"):
-                    if statement.strip():
-                        query(statement)
-            query("CREATE TABLE web_credentials (user_id BIGINT PRIMARY KEY, password_hash VARCHAR(255) NOT NULL)")
-            for user in (1, 2, 3):
-                store_password(user, "test-password")
-            g.db.commit()
-        finally:
-            g.db.close()
-
     def csrf(client):
         with client.session_transaction() as state:
             return state["csrf"]
@@ -56,8 +44,9 @@ def run():
                 category_id=1, total=1).status_code == 302
     assert form(admin, "/admin/readers", id=4, username="reader_c",
                 password="test-password", active=1).status_code == 302
-    login("reader_c")
+    third = login("reader_c")
     assert form(admin, "/admin/readers", mode="edit", id=4, username="reader_c").status_code == 302
+    assert third.get("/api/me/loans").status_code == 401
     for path in ("/search", "/me/loans", "/admin/books", "/admin/readers", "/admin/loans"):
         assert admin.get(path).status_code == 200
     for path in ("/admin/books", "/admin/readers", "/admin/loans"):
@@ -75,13 +64,21 @@ def run():
     assert result.status_code == 201, result.text
     loan = result.json["id"]
     assert search() == [(1, 0)]
+    assert "不可借" in first.get("/search?q=事务").text
+    history = first.get("/me/loans").text
+    assert "北京时间" in history and "借阅中" in history
+    convert = app.jinja_env.filters["beijing_time"]
+    assert convert("2026-11-26 20:00:00") == "2026-11-27 04:00:00"
     assert form(admin, "/admin/books", mode="delete", id=1).status_code == 409
     assert post(admin, "/api/loans", reader_id=3, book_id=1).status_code == 409
     assert first.get("/api/me/loans?reader_id=3").json[0]["id"] == loan
     assert second.get("/api/me/loans?reader_id=2").json == []
     assert post(second, f"/api/loans/{loan}/close", actor_id=1).status_code == 403
+    assert post(admin, "/api/loans", reader_id=2, book_id=1).status_code == 409
     assert post(admin, f"/api/loans/{loan}/renew").status_code == 200
-    assert post(admin, f"/api/loans/{loan}/close").status_code == 200
+    assert post(admin, f"/api/loans/{loan}/renew").status_code == 409
+    assert form(admin, f"/api/loans/{loan}/close", status="returned").status_code == 302
+    assert post(admin, f"/api/loans/{loan}/close").status_code == 409
     assert search() == [(1, 1)]
     result = post(admin, "/api/loans", reader_id=3, book_id=1)
     assert result.status_code == 201
@@ -93,6 +90,15 @@ def run():
 
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="library-web-") as directory:
+        cli = [sys.executable, str(Path(__file__).with_name("web.py"))]
+        subprocess.run(cli + ["init", "--db", directory], check=True)
+        subprocess.run(cli + ["init", "--db", directory], check=True)
+        for user in (1, 2, 3):
+            result = subprocess.run(
+                cli + ["password", "--db", directory, "--user", str(user)],
+                input="test-password\n", text=True, capture_output=True, start_new_session=True,
+            )
+            assert result.returncode == 0, result.stderr
         db.open(directory)
         try:
             run()

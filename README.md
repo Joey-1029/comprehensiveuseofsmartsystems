@@ -34,19 +34,21 @@ erDiagram
 脚本创建示例库，已有业务表的数据库仅添加 Web 凭据表。
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
+python3 -m venv ~/.venvs/smart-library
+source ~/.venvs/smart-library/bin/activate
 pip install -r requirements.txt
-python web.py init
-python web.py password --user 1
-python web.py password --user 2
-python web.py password --user 3
-export LIBRARY_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex())')"
-python web.py serve
+DEMO_DB="$(mktemp -d "$HOME/smart-library-demo.XXXXXX")"
+printf '演示数据库 %s\n' "$DEMO_DB"
+python web.py init --db "$DEMO_DB" &&
+python web.py password --db "$DEMO_DB" --user 1 &&
+python web.py password --db "$DEMO_DB" --user 2 &&
+python web.py password --db "$DEMO_DB" --user 3 &&
+export LIBRARY_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex())')" &&
+python web.py serve --db "$DEMO_DB"
 ```
 
 打开 http://127.0.0.1:5000/，用刚设置的密码登录 admin、reader_a 或
-reader_b。密码以 Werkzeug 哈希保存。通过 HTTPS 部署时设置
+reader_b。三个密码依次设置，每个至少 8 个字符。虚拟环境和数据库都放在 WSL 的 Linux 文件系统，代码可保留在 /mnt/d。重启时沿用输出的数据库路径可保留账号与数据，每次重新创建临时目录可从空白样例重新演示。页面借阅时间显示为北京时间。密码以 Werkzeug 哈希保存。通过 HTTPS 部署时设置
 `LIBRARY_SECURE_COOKIE=1`。各命令可通过 `--db` 指定同一个数据库目录。
 
 管理员可录入、编辑、删除无借阅历史的图书或下架图书，创建、修改、停用读者账号，并办理借出、
