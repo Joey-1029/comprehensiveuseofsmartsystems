@@ -27,3 +27,61 @@ erDiagram
 - 首版规则为每人最多五本，借期 30 天，可在逾期前续借一次并延长 14 天。有逾期记录时暂停新借。规则可由小组在联调前调整。
 - 建议的 HTTP 路由为 `POST /api/loans`、`POST /api/loans/{id}/close`、`POST /api/loans/{id}/renew`、`GET /api/me/loans` 和 `GET /api/books/search?q=...`。语义检索以 `books.id` 关联，返回 ID、书名、分类及实时 `available`，仅返回当前公开图书。向量字段或独立向量表由搜索模块接入时确定。
 - 联调顺序为搜到单册书、借出、搜索显示无库存、第二位读者借阅被拒绝、还书后恢复可借、切换账号核对借阅记录隔离。
+
+## Web 与权限
+
+在 Ubuntu / WSL 的 Python 3.12 环境运行以下命令。初始化使用现有 SQL
+脚本创建示例库，已有业务表的数据库仅添加 Web 凭据表。
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python web.py init
+python web.py password --user 1
+python web.py password --user 2
+python web.py password --user 3
+export LIBRARY_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex())')"
+python web.py serve
+```
+
+打开 http://127.0.0.1:5000/，用刚设置的密码登录 admin、reader_a 或
+reader_b。密码以 Werkzeug 哈希保存。通过 HTTPS 部署时设置
+`LIBRARY_SECURE_COOKIE=1`。各命令可通过 `--db` 指定同一个数据库目录。
+
+管理员可录入、编辑、删除无借阅历史的图书或下架图书，创建、修改、停用读者账号，并办理借出、
+归还、续借、丢失或损坏结案，并查看累计借阅与逾期统计。管理页保留已有借阅记录所引用的身份与图书。读者只能浏览公开图书
+和查看自己的借阅记录。账户身份由会话确定，写请求需要 CSRF 令牌。
+JSON 写接口使用同一登录会话，并在 `X-CSRF-Token` 头传入页面表单中的令牌。
+
+搜索页默认按书名、作者和简介匹配关键词。B 接入时在应用装配中向
+`create_app(connect, secret_key, semantic_search=...)` 传入
+`semantic_search(connection, term)`，函数返回按相关度排列的整数图书 ID。
+启动时也可通过 LIBRARY_SEARCH_MODULE 指定导出该函数的 Python 模块。Web 层按照返回顺序读取公开图书和实时库存，并应用分类、可借筛选。
+向量初始化和变更同步由语义搜索模块接入后共同验证。
+
+运行 `python web_smoke.py` 可在独立 SeekDB 临时库验证登录、角色校验、
+跨读者访问、非法输入、CSRF、管理操作和借还库存恢复。测试中的检索函数
+模拟 B 返回命中 ID，真实语义检索需等模型及索引接入后联调。
+
+
+### 现场演示顺序
+
+1. 管理员先打开两个借阅办理页，再在其中一页为 reader_a 借出编号 1 的《数据库事务入门》。
+2. 用读者账号搜索这本书，确认图书仍然可见，状态显示不可借。
+3. 在先前打开的另一个借阅办理页为 reader_b 提交同一本书的借阅请求，核对库存不足提示。
+4. 分别登录两位读者查看「我的借阅」，核对只有 reader_a 看到这笔记录。
+5. 管理员归还该书，读者重新查询应显示可借 1 册，reader_a 的记录显示已归还。
+6. 管理员打开借阅统计，核对累计借阅次数以及当前逾期数量。
+
+借阅服务在同一事务更新库存和借阅记录。Web 页面每次查询都读取当前库存，
+因此同一本书借出后仍可被搜索到，归还后可借量随数据库更新。
+
+
+### 本机验证结果
+
+在 Ubuntu WSL 的 Python 3.12 环境，`python web_smoke.py` 和
+`python smoke.py` 均通过。Web 测试覆盖错误密码、未登录访问、CSRF、
+伪造操作者、跨读者查询、非法编号、库存不足、续借、还书和损坏结案。
+数据库回归覆盖最后一册的并发借阅。当前电脑可直接激活已安装的环境
+`source ~/.venvs/smart-library/bin/activate`。
