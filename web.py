@@ -1,5 +1,6 @@
 """Flask application for library staff and readers."""
 import argparse
+from datetime import datetime, timedelta, timezone
 import hmac
 from importlib import import_module
 import os
@@ -63,6 +64,16 @@ def create_app(connect, secret_key, semantic_search=None):
     app.config.update(SECRET_KEY=secret_key, SESSION_COOKIE_SAMESITE="Lax",
                       SESSION_COOKIE_SECURE=os.environ.get("LIBRARY_SECURE_COOKIE") == "1",
                       MAX_CONTENT_LENGTH=32768)
+
+    @app.template_filter("beijing_time")
+    def beijing_time(value):
+        if value is None:
+            return "—"
+        if isinstance(value, str):
+            value = datetime.fromisoformat(value)
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
 
     @app.before_request
     def load_session():

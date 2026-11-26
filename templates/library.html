@@ -70,10 +70,10 @@
 {% endif %}
 {% if page == "lending" %}<details class="panel"><summary>借阅统计</summary><div class="table"><table><thead><tr><th>图书</th><th>累计借阅</th><th>当前逾期</th></tr></thead><tbody>{% for title, count, overdue in stats %}<tr><td>{{ title }}</td><td>{{ count }}</td><td>{{ overdue }}</td></tr>{% endfor %}</tbody></table></div></details>{% endif %}
 {% if records %}
-<p class="muted">日期与时间使用 UTC。</p>
+<p class="muted">日期与时间使用北京时间（UTC+8）。</p>
 <div class="panel table"><table><thead><tr><th>编号</th><th>图书</th><th>读者</th><th>借出</th><th>到期</th><th>结案</th><th>状态</th>{% if page == 'lending' %}<th>办理</th>{% endif %}</tr></thead><tbody>
 {% for id,title,reader,borrowed,due,status,renewals,closed in records %}
-<tr><td>{{ id }}</td><td>{{ title }}</td><td>{{ reader }}</td><td>{{ borrowed }}</td><td>{{ due }}</td><td>{{ closed or '—' }}</td>
+<tr><td>{{ id }}</td><td>{{ title }}</td><td>{{ reader }}</td><td>{{ borrowed|beijing_time }}</td><td>{{ due|beijing_time }}</td><td>{{ closed|beijing_time }}</td>
 <td>{{ {'open':'借阅中','returned':'已归还','lost':'丢失','damaged':'损坏'}.get(status,status) }} · 续借 {{ renewals }} 次</td>
 {% if page == 'lending' %}<td>{% if status == 'open' %}
 <form method="post" action="/api/loans/{{ id }}/close">{{ csrf() }}<button name="status" value="returned">还书</button> <button class="secondary" name="status" value="lost">丢失结案</button> <button class="secondary" name="status" value="damaged">损坏结案</button></form>
