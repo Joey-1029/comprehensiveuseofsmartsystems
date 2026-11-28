@@ -27,3 +27,17 @@ erDiagram
 - 首版规则为每人最多五本，借期 30 天，可在逾期前续借一次并延长 14 天。有逾期记录时暂停新借。规则可由小组在联调前调整。
 - 建议的 HTTP 路由为 `POST /api/loans`、`POST /api/loans/{id}/close`、`POST /api/loans/{id}/renew`、`GET /api/me/loans` 和 `GET /api/books/search?q=...`。语义检索以 `books.id` 关联，返回 ID、书名、分类及实时 `available`，仅返回当前公开图书。向量字段或独立向量表由搜索模块接入时确定。
 - 联调顺序为搜到单册书、借出、搜索显示无库存、第二位读者借阅被拒绝、还书后恢复可借、切换账号核对借阅记录隔离。
+
+## 中文语义检索
+
+`search.py` 提供 `semantic_search(connection, query)`，返回按相似度排序的图书 ID；Web 层再用实时业务表过滤可见性、分类和库存。首次使用先建向量表并全量编码：
+
+```bash
+pip install -r requirements-search.txt
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+python search_index.py init    --db .library-db
+python search_index.py rebuild --db .library-db
+LIBRARY_SEARCH_MODULE=search LIBRARY_SECRET_KEY=... python web.py serve --db .library-db
+```
+
+图书增删改由检索前的内容指纹校对自动同步，无需重启；模型、阈值、测试结果和性能见 `docs/semantic-search.md`。
