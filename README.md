@@ -58,8 +58,8 @@ JSON 写接口使用同一登录会话，并在 `X-CSRF-Token` 头传入页面�
 
 搜索页默认按书名、作者和简介匹配关键词。B 接入时在应用装配中向
 `create_app(connect, secret_key, semantic_search=...)` 传入
-`semantic_search(connection, term)`，函数返回按相关度排列的整数图书 ID。
-启动时也可通过 LIBRARY_SEARCH_MODULE 指定导出该函数的 Python 模块。Web 层按照返回顺序读取公开图书和实时库存，并应用分类、可借筛选。
+`semantic_search(connection, term, *, candidate_ids)`，函数返回按相关度排列的整数图书 ID。
+启动时也可通过 LIBRARY_SEARCH_MODULE 指定导出该函数的 Python 模块。Web 先按公开状态、分类与可借量确定候选，向量模块在候选内排名，页面再次读取实时库存。模型加载失败时回退到关键词搜索。
 向量初始化和变更同步由语义搜索模块接入后共同验证。
 
 运行 `python web_smoke.py` 可在独立 SeekDB 临时库验证登录、角色校验、
@@ -87,3 +87,16 @@ JSON 写接口使用同一登录会话，并在 `X-CSRF-Token` 头传入页面�
 伪造操作者、跨读者查询、非法编号、库存不足、续借、还书和损坏结案。
 数据库回归覆盖最后一册的并发借阅。当前电脑可直接激活已安装的环境
 `source ~/.venvs/smart-library/bin/activate`。
+## 中文语义检索
+
+`search.py` 提供 `semantic_search(connection, query)`，返回按相似度排序的图书 ID；Web 层再用实时业务表过滤可见性、分类和库存。首次使用先建向量表并全量编码：
+
+```bash
+pip install -r requirements-search.txt
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+python search_index.py init    --db .library-db
+python search_index.py rebuild --db .library-db
+LIBRARY_SEARCH_MODULE=search LIBRARY_SECRET_KEY=... python web.py serve --db .library-db
+```
+
+图书增删改由检索前的内容指纹校对自动同步，无需重启；模型、阈值、测试结果和性能见 `docs/semantic-search.md`。

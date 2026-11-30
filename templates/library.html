@@ -26,6 +26,7 @@
 <button>登录</button></form></section>
 {% elif page in ['catalog', 'search'] %}
 <h1>{{ '语义找书' if page == 'search' and semantic else ('关键词找书' if page == 'search' else '图书目录') }}</h1>
+{% if search_warning %}<p role="status">{{ search_warning }}</p>{% endif %}
 <form class="panel controls" method="get">
 <label>查询<input name="q" maxlength="200" value="{{ request.args.get('q', '') }}" placeholder="输入书名、作者或内容"></label>
 {% if page == "catalog" %}<label>书名<input name="title" maxlength="200" value="{{ request.args.get('title', '') }}"></label><label>作者<input name="author" maxlength="120" value="{{ request.args.get('author', '') }}"></label>{% endif %}

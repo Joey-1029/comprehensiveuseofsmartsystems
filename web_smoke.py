@@ -6,11 +6,23 @@ from tempfile import TemporaryDirectory
 
 import pylibseekdb as db
 
+from search import SearchError, semantic_search
 from web import create_app
 
 
 def run():
-    app = create_app(db.connect, "test-only", lambda connection, term: [1, 9])
+    def encode(texts):
+        return [
+            [1.0, 0.0] + [0.0] * 510 if "事务" in text else [0.0, 1.0] + [0.0] * 510
+            for text in texts
+        ]
+
+    def search_hook(connection, term, *, candidate_ids):
+        if term == "数据库":
+            raise SearchError("Simulated model failure")
+        return semantic_search(connection, term, encoder=encode, candidate_ids=candidate_ids)
+
+    app = create_app(db.connect, "test-only", search_hook)
     app.testing = True
     def csrf(client):
         with client.session_transaction() as state:
@@ -57,6 +69,10 @@ def run():
     assert post(first, "/api/loans", actor_id=1, reader_id=2, book_id=1).status_code == 403
     assert post(admin, "/api/loans", reader_id="2 OR 1=1", book_id=1).status_code == 400
     assert search() == [(1, 1)]
+    fallback = first.get("/api/books/search?q=数据库")
+    assert fallback.status_code == 200
+    assert fallback.headers["X-Library-Search-Mode"] == "keyword-fallback"
+    assert "已显示关键词搜索结果" in first.get("/search?q=数据库").text
     assert form(admin, "/admin/books", mode="delete", id=9).status_code == 302
     assert "数据库事务入门" in first.get("/?title=事务&author=作者甲&category=1").text
     assert "星际漫游" not in first.get("/?title=事务&author=作者甲&category=1").text
@@ -64,6 +80,7 @@ def run():
     assert result.status_code == 201, result.text
     loan = result.json["id"]
     assert search() == [(1, 0)]
+    assert first.get("/api/books/search?q=事务&available=1").json == []
     assert "不可借" in first.get("/search?q=事务").text
     history = first.get("/me/loans").text
     assert "北京时间" in history and "借阅中" in history

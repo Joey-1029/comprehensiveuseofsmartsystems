@@ -183,17 +183,31 @@ def create_app(connect, secret_key, semantic_search=None):
         available = request.args.get("available") == "1"
         search = request.path != "/"
         ids = None
-        if semantic_search and search and term:
-            ids = list(dict.fromkeys(number(item) for item in semantic_search(g.db, term)))
-        rows = catalog_rows("" if ids is not None else term, category, available, ids,
-                            field(request.args, "title", 200, False),
-                            field(request.args, "author", 120, False))
+        title = field(request.args, "title", 200, False)
+        author = field(request.args, "author", 120, False)
+        search_warning = None
+        if semantic_search and search and term and request.args.get("mode") != "keyword":
+            from search import SearchError
+
+            candidates = catalog_rows("", category, available, title=title, author=author)
+            try:
+                ids = list(dict.fromkeys(number(item) for item in semantic_search(
+                    g.db, term, candidate_ids=[row[0] for row in candidates],
+                )))
+            except SearchError:
+                app.logger.exception("Semantic search unavailable")
+                g.db.rollback()
+                search_warning = "语义搜索暂不可用，已显示关键词搜索结果。"
+        rows = catalog_rows("" if ids is not None else term, category, available, ids, title, author)
         if request.path.startswith("/api/"):
-            return jsonify([dict(id=row[0], title=row[1], category=row[3], available=row[4])
-                            for row in rows])
+            response = jsonify([dict(id=row[0], title=row[1], category=row[3], available=row[4])
+                                for row in rows])
+            if search_warning:
+                response.headers["X-Library-Search-Mode"] = "keyword-fallback"
+            return response
         return render_template("library.html", page="search" if search else "catalog",
                                books=rows, categories=query("SELECT id,name FROM categories ORDER BY id"),
-                               semantic=bool(semantic_search))
+                               semantic=bool(semantic_search), search_warning=search_warning)
 
     def loan_rows(where=""):
         return query("SELECT l.id,b.title,u.username,l.borrowed_at,l.due_at,l.status,l.renewals,l.closed_at "
