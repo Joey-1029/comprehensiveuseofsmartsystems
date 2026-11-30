@@ -1,4 +1,5 @@
 """Run the Web acceptance checks against an isolated SeekDB instance."""
+import argparse
 from pathlib import Path
 import subprocess
 import sys
@@ -6,21 +7,24 @@ from tempfile import TemporaryDirectory
 
 import pylibseekdb as db
 
-from search import SearchError, semantic_search
+from search import Embedder, SearchError, semantic_search
 from web import create_app
 
 
-def run():
+def run(model=None):
     def encode(texts):
         return [
             [1.0, 0.0] + [0.0] * 510 if "事务" in text else [0.0, 1.0] + [0.0] * 510
             for text in texts
         ]
 
+    encoder = Embedder(model) if model else encode
+    title_query = "想借一本讲并发控制和事务回滚的书"
+
     def search_hook(connection, term, *, candidate_ids):
         if term == "数据库":
             raise SearchError("Simulated model failure")
-        return semantic_search(connection, term, encoder=encode, candidate_ids=candidate_ids)
+        return semantic_search(connection, term, encoder=encoder, candidate_ids=candidate_ids)
 
     app = create_app(db.connect, "test-only", search_hook)
     app.testing = True
@@ -45,7 +49,7 @@ def run():
     admin, first, second = map(login, ("admin", "reader_a", "reader_b"))
 
     def search():
-        response = first.get("/api/books/search", query_string={"q": "怎么理解事务"})
+        response = first.get("/api/books/search", query_string={"q": title_query})
         assert response.status_code == 200
         return [(book["id"], book["available"]) for book in response.json]
 
@@ -80,8 +84,12 @@ def run():
     assert result.status_code == 201, result.text
     loan = result.json["id"]
     assert search() == [(1, 0)]
-    assert first.get("/api/books/search?q=事务&available=1").json == []
-    assert "不可借" in first.get("/search?q=事务").text
+    assert all(
+        book["id"] != 1 for book in first.get(
+            "/api/books/search", query_string={"q": title_query, "available": 1},
+        ).json
+    )
+    assert "不可借" in first.get("/search", query_string={"q": title_query}).text
     history = first.get("/me/loans").text
     assert "北京时间" in history and "借阅中" in history
     convert = app.jinja_env.filters["beijing_time"]
@@ -106,6 +114,9 @@ def run():
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--model", help="Hugging Face 模型名称或本地模型目录")
+    args = parser.parse_args()
     with TemporaryDirectory(prefix="library-web-") as directory:
         cli = [sys.executable, str(Path(__file__).with_name("web.py"))]
         subprocess.run(cli + ["init", "--db", directory], check=True)
@@ -118,7 +129,7 @@ if __name__ == "__main__":
             assert result.returncode == 0, result.stderr
         db.open(directory)
         try:
-            run()
+            run(args.model)
         finally:
             db.close()
     print("PASS: Web authentication, authorization, input, staff management, search and loan lifecycle")
