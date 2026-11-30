@@ -28,44 +28,38 @@ erDiagram
 - 建议的 HTTP 路由为 `POST /api/loans`、`POST /api/loans/{id}/close`、`POST /api/loans/{id}/renew`、`GET /api/me/loans` 和 `GET /api/books/search?q=...`。语义检索以 `books.id` 关联，返回 ID、书名、分类及实时 `available`，仅返回当前公开图书。向量字段或独立向量表由搜索模块接入时确定。
 - 联调顺序为搜到单册书、借出、搜索显示无库存、第二位读者借阅被拒绝、还书后恢复可借、切换账号核对借阅记录隔离。
 
-## Web 与权限
+## 安装和启动
 
-在 Ubuntu / WSL 的 Python 3.12 环境运行以下命令。初始化使用现有 SQL
-脚本创建示例库，已有业务表的数据库仅添加 Web 凭据表。
+在 Ubuntu 或 WSL2 的 Python 3.12 环境中，从解压后的代码目录执行。创建新的虚拟环境并安装 CPU 版模型依赖。
 
 ```bash
-python3 -m venv ~/.venvs/smart-library
-source ~/.venvs/smart-library/bin/activate
-pip install -r requirements.txt
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-search.txt
+python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+```
+
+默认模型为 `BAAI/bge-small-zh-v1.5`，首次构建索引需要访问模型源。已有模型文件时，在下面启动流程之前执行 `export LIBRARY_SEARCH_MODEL=/你的模型目录`。模型与缓存存放在运行环境。
+
+初始化、设置账号、构建向量和启动服务统一使用同一个 `DEMO_DB`。三个密码依次对应 `admin`、`reader_a` 和 `reader_b`，每个至少 8 个字符。重启时复用打印出来的数据库路径。
+
+```bash
 DEMO_DB="$(mktemp -d "$HOME/smart-library-demo.XXXXXX")"
 printf '演示数据库 %s\n' "$DEMO_DB"
 python web.py init --db "$DEMO_DB" &&
 python web.py password --db "$DEMO_DB" --user 1 &&
 python web.py password --db "$DEMO_DB" --user 2 &&
 python web.py password --db "$DEMO_DB" --user 3 &&
-export LIBRARY_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex())')" &&
-python web.py serve --db "$DEMO_DB"
+python search_index.py rebuild --db "$DEMO_DB" &&
+export LIBRARY_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')" &&
+LIBRARY_SEARCH_MODULE=search python web.py serve --db "$DEMO_DB"
 ```
 
-打开 http://127.0.0.1:5000/，用刚设置的密码登录 admin、reader_a 或
-reader_b。三个密码依次设置，每个至少 8 个字符。虚拟环境和数据库都放在 WSL 的 Linux 文件系统，代码可保留在 /mnt/d。重启时沿用输出的数据库路径可保留账号与数据，每次重新创建临时目录可从空白样例重新演示。页面借阅时间显示为北京时间。密码以 Werkzeug 哈希保存。通过 HTTPS 部署时设置
-`LIBRARY_SECURE_COOKIE=1`。各命令可通过 `--db` 指定同一个数据库目录。
+打开 http://127.0.0.1:5000/ 登录。进入「找书」，可以搜索「想借一本讲并发控制和事务回滚的书」。用 Ctrl+C 停止应用。若只需关键词搜索，可跳过模型、索引重建和 `LIBRARY_SEARCH_MODULE=search`，依赖只需 `requirements.txt`。
 
-管理员可录入、编辑、删除无借阅历史的图书或下架图书，创建、修改、停用读者账号，并办理借出、
-归还、续借、丢失或损坏结案，并查看累计借阅与逾期统计。管理页保留已有借阅记录所引用的身份与图书。读者只能浏览公开图书
-和查看自己的借阅记录。账户身份由会话确定，写请求需要 CSRF 令牌。
-JSON 写接口使用同一登录会话，并在 `X-CSRF-Token` 头传入页面表单中的令牌。
+管理员可维护图书和读者、办理借阅并查看统计。读者可浏览公开图书和自己的借阅。密码以 Werkzeug 哈希保存，写请求校验 CSRF，JSON 写接口在 `X-CSRF-Token` 头传入令牌。通过 HTTPS 部署时设置 `LIBRARY_SECURE_COOKIE=1`。
 
-搜索页默认按书名、作者和简介匹配关键词。B 接入时在应用装配中向
-`create_app(connect, secret_key, semantic_search=...)` 传入
-`semantic_search(connection, term, *, candidate_ids)`，函数返回按相关度排列的整数图书 ID。
-启动时也可通过 LIBRARY_SEARCH_MODULE 指定导出该函数的 Python 模块。Web 先按公开状态、分类与可借量确定候选，向量模块在候选内排名，页面再次读取实时库存。模型加载失败时回退到关键词搜索。
-向量初始化和变更同步由语义搜索模块接入后共同验证。
-
-运行 `python web_smoke.py` 可在独立 SeekDB 临时库验证登录、角色校验、
-跨读者访问、非法输入、CSRF、管理操作和借还库存恢复。测试中的检索函数
-模拟 B 返回命中 ID，真实语义检索需等模型及索引接入后联调。
-
+图书增删改后的向量在搜索前同步。Web 先筛选候选图书，再按向量相似度排序，读取实时库存。详细配置见 [语义检索说明](docs/semantic-search.md)。
 
 ### 现场演示顺序
 
@@ -80,23 +74,6 @@ JSON 写接口使用同一登录会话，并在 `X-CSRF-Token` 头传入页面�
 因此同一本书借出后仍可被搜索到，归还后可借量随数据库更新。
 
 
-### 本机验证结果
+### 自动化验证
 
-在 Ubuntu WSL 的 Python 3.12 环境，`python web_smoke.py` 和
-`python smoke.py` 均通过。Web 测试覆盖错误密码、未登录访问、CSRF、
-伪造操作者、跨读者查询、非法编号、库存不足、续借、还书和损坏结案。
-数据库回归覆盖最后一册的并发借阅。当前电脑可直接激活已安装的环境
-`source ~/.venvs/smart-library/bin/activate`。
-## 中文语义检索
-
-`search.py` 提供 `semantic_search(connection, query)`，返回按相似度排序的图书 ID；Web 层再用实时业务表过滤可见性、分类和库存。首次使用先建向量表并全量编码：
-
-```bash
-pip install -r requirements-search.txt
-pip install torch --index-url https://download.pytorch.org/whl/cpu
-python search_index.py init    --db .library-db
-python search_index.py rebuild --db .library-db
-LIBRARY_SEARCH_MODULE=search LIBRARY_SECRET_KEY=... python web.py serve --db .library-db
-```
-
-图书增删改由检索前的内容指纹校对自动同步，无需重启；模型、阈值、测试结果和性能见 `docs/semantic-search.md`。
+依次运行 `python smoke.py`、`python search_smoke.py` 和 `python web_smoke.py`，覆盖数据库事务、并发借阅、向量同步、Web 权限与借还流程。使用真实模型时，将后两个命令分别加上 `--model BAAI/bge-small-zh-v1.5`，也可以传入本地模型目录。各测试使用独立临时数据库。
