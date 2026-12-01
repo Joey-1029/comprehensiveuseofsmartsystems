@@ -51,8 +51,8 @@ def run(connection, encoder, real_model):
     search.set_embedder(encoder)
     search.ensure_schema(connection, force=True)
     result = search.rebuild(connection)
-    assert result["added"] == 3, result
-    assert vector_count(connection) == 3
+    assert result["added"] == 12, result
+    assert vector_count(connection) == 12
 
     def top(text):
         ids = search.semantic_search(connection, text, min_score=0.0)
@@ -74,7 +74,7 @@ def run(connection, encoder, real_model):
     cursor.execute("UPDATE books SET description='重点讲解索引优化和执行计划。' WHERE id=2")
     connection.commit()
     cursor.close()
-    assert vector_count(connection) == 3
+    assert vector_count(connection) == 12
     assert search.drift(connection) == {"pending": 1, "stale": 0}
     assert top("索引优化和执行计划") == 2
     assert search.drift(connection) == {"pending": 0, "stale": 0}
@@ -87,7 +87,7 @@ def run(connection, encoder, real_model):
     connection.commit()
     cursor.close()
     assert top("B 树和倒排索引") == 4
-    assert vector_count(connection) == 4
+    assert vector_count(connection) == 13
     print("PASS: 新增图书无需手工命令即可进入索引")
 
     # 删除图书后向量同步移除。
@@ -97,7 +97,7 @@ def run(connection, encoder, real_model):
     cursor.close()
     ids = search.semantic_search(connection, "B 树和倒排索引", min_score=0.0)
     assert 4 not in ids
-    assert vector_count(connection) == 3
+    assert vector_count(connection) == 12
     print("PASS: 删除图书后向量被清理")
 
     # 库存变化不写向量，检索仍返回 ID，由 Web 层读实时库存。

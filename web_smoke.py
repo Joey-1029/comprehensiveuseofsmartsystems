@@ -51,7 +51,8 @@ def run(model=None):
     def search():
         response = first.get("/api/books/search", query_string={"q": title_query})
         assert response.status_code == 200
-        return [(book["id"], book["available"]) for book in response.json]
+        assert response.json[0]["id"] == 1, response.json
+        return [(book["id"], book["available"]) for book in response.json if book["id"] == 1]
 
     def form(client, path, **data):
         return client.post(path, data=dict(data, csrf=csrf(client)))
@@ -73,6 +74,12 @@ def run(model=None):
     assert post(first, "/api/loans", actor_id=1, reader_id=2, book_id=1).status_code == 403
     assert post(admin, "/api/loans", reader_id="2 OR 1=1", book_id=1).status_code == 400
     assert search() == [(1, 1)]
+    for category, label in ((1, "计算机"), (2, "文学")):
+        response = first.get("/api/books/search", query_string={"q": title_query, "category": category})
+        assert response.status_code == 200
+        assert all(book["category"] == label for book in response.json)
+        assert any(book["id"] == 1 for book in response.json) == (category == 1)
+    assert "自然科学" in first.get("/search").text
     fallback = first.get("/api/books/search?q=数据库")
     assert fallback.status_code == 200
     assert fallback.headers["X-Library-Search-Mode"] == "keyword-fallback"
