@@ -1,4 +1,12 @@
-INSERT INTO authors VALUES (1,'实验作者甲'),(2,'实验作者乙');
+INSERT INTO authors VALUES
+(1,'实验作者甲'),
+(2,'实验作者乙'),
+(3,'张明远'),
+(4,'李文静'),
+(5,'陈思远'),
+(6,'刘自强'),
+(7,'赵雅琴'),
+(8,'周立新');
 INSERT INTO categories VALUES
 (1,'计算机'),
 (2,'文学'),

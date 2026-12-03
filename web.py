@@ -286,6 +286,37 @@ def create_app(connect, secret_key, semantic_search=None):
                                authors=query("SELECT id,name FROM authors ORDER BY id"),
                                categories=query("SELECT id,name FROM categories ORDER BY id"))
 
+    @app.route("/admin/authors", methods=["GET", "POST"])
+    def authors_admin():
+        admin()
+        if request.method == "POST":
+            data = request.form
+            mode = data.get("mode", "add")
+            query("START TRANSACTION")
+            if mode == "delete":
+                author_id = number(data.get("id"))
+                if not query(f"SELECT id FROM authors WHERE id={author_id} FOR UPDATE"):
+                    abort(404, "作者不存在")
+                if query(f"SELECT id FROM books WHERE author_id={author_id} LIMIT 1"):
+                    abort(409, "该作者名下还有图书，请先调整这些图书的作者")
+                query(f"DELETE FROM authors WHERE id={author_id}")
+            else:
+                author_id = number(data.get("id"))
+                name = literal(field(data, "name", 120))
+                if mode == "edit":
+                    if not query(f"SELECT id FROM authors WHERE id={author_id} FOR UPDATE"):
+                        abort(404, "作者不存在")
+                    query(f"UPDATE authors SET name={name} WHERE id={author_id}")
+                else:
+                    if query(f"SELECT id FROM authors WHERE id={author_id} FOR UPDATE"):
+                        abort(409, "作者编号已存在")
+                    query(f"INSERT INTO authors (id,name) VALUES ({author_id},{name})")
+            g.db.commit()
+            return redirect(url_for("authors_admin"))
+        return render_template("library.html", page="authors",
+                               authors=query("SELECT a.id,a.name,COUNT(b.id) FROM authors a "
+                                             "LEFT JOIN books b ON b.author_id=a.id "
+                                             "GROUP BY a.id,a.name ORDER BY a.id"))
     @app.route("/admin/categories", methods=["GET", "POST"])
     def categories_admin():
         admin()

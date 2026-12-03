@@ -11,7 +11,7 @@
 <header><div class="bar"><strong>智能图书馆</strong>
 {% if g.user %}
 <nav><a href="/">图书目录</a><a href="/search">找书</a><a href="/me/loans">我的借阅</a>
-{% if g.user[2] == 'admin' %}<a href="/admin/books">图书管理</a><a href="/admin/categories">分类管理</a><a href="/admin/readers">读者管理</a><a href="/admin/loans">借阅办理</a>{% endif %}</nav>
+{% if g.user[2] == 'admin' %}<a href="/admin/books">图书管理</a><a href="/admin/categories">分类管理</a><a href="/admin/authors">作者管理</a><a href="/admin/readers">读者管理</a><a href="/admin/loans">借阅办理</a>{% endif %}</nav>
 <form action="/logout" method="post">{{ csrf() }}<span>{{ g.user[1] }}</span> <button class="secondary">退出</button></form>
 {% endif %}</div></header>
 <main>
@@ -39,7 +39,7 @@
 {% elif page in ['books','readers'] %}
 {% set book_page = page == 'books' %}
 <h1>{{ '图书管理' if book_page else '读者管理' }}</h1>
-{% if book_page %}<p class="muted">分类下拉里只有「分类管理」中已存在的分类，缺少时先去<a href="/admin/categories">分类管理</a>新增。</p>{% endif %}
+{% if book_page %}<p class="muted">作者和分类下拉只列出「作者管理」「分类管理」中已存在的记录，缺少时先去对应页面新增。</p>{% endif %}
 {% set entries = books if book_page else readers %}
 {% for row in [none] + (entries|list) %}
 <details class="panel" {% if not row %}open{% endif %}>
@@ -60,6 +60,20 @@
 <label class="check"><input type="checkbox" name="active" value="1" {% if not row or row[2] %}checked{% endif %}>启用账号</label>
 {% endif %}
 <button>保存</button></form>{% if book_page and row %}<form method="post" class="stack">{{ csrf() }}<input type="hidden" name="id" value="{{ row[0] }}"><button class="secondary" name="mode" value="delete">删除图书</button></form>{% endif %}</details>
+{% endfor %}
+{% elif page == 'authors' %}
+<h1>作者管理</h1>
+<p class="muted">作者名会参与语义检索的编码，改名后下一次搜索会自动重新生成向量；名下还有图书的作者不能删除。</p>
+{% for row in [none] + (authors|list) %}
+<details class="panel" {% if not row %}open{% endif %}>
+<summary>{{ (row[1] ~ ' · 编号 ' ~ row[0] ~ ' · ' ~ row[2] ~ ' 种图书') if row else '新增作者' }}</summary>
+<form method="post" class="stack">{{ csrf() }}
+<input type="hidden" name="mode" value="{{ 'edit' if row else 'add' }}">
+<label>编号<input name="id" inputmode="numeric" pattern="[0-9]+" value="{{ row[0] if row else '' }}" required {% if row %}readonly{% endif %}></label>
+<label>作者姓名<input name="name" maxlength="120" required value="{{ row[1] if row else '' }}"></label>
+<button>保存</button></form>
+{% if row and not row[2] %}<form method="post" class="stack">{{ csrf() }}<input type="hidden" name="id" value="{{ row[0] }}"><button class="secondary" name="mode" value="delete">删除作者</button></form>{% endif %}
+</details>
 {% endfor %}
 {% elif page == 'categories' %}
 <h1>分类管理</h1>
