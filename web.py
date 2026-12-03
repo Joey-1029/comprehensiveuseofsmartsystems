@@ -286,6 +286,42 @@ def create_app(connect, secret_key, semantic_search=None):
                                authors=query("SELECT id,name FROM authors ORDER BY id"),
                                categories=query("SELECT id,name FROM categories ORDER BY id"))
 
+    @app.route("/admin/categories", methods=["GET", "POST"])
+    def categories_admin():
+        admin()
+        if request.method == "POST":
+            data = request.form
+            mode = data.get("mode", "add")
+            query("START TRANSACTION")
+            if mode == "delete":
+                category_id = number(data.get("id"))
+                if not query(f"SELECT id FROM categories WHERE id={category_id} FOR UPDATE"):
+                    abort(404, "分类不存在")
+                if query(f"SELECT id FROM books WHERE category_id={category_id} LIMIT 1"):
+                    abort(409, "该分类下还有图书，请先调整这些图书的分类")
+                query(f"DELETE FROM categories WHERE id={category_id}")
+            else:
+                category_id = number(data.get("id"))
+                name = literal(field(data, "name", 80))
+                if mode == "edit":
+                    if not query(f"SELECT id FROM categories WHERE id={category_id} FOR UPDATE"):
+                        abort(404, "分类不存在")
+                    if query(f"SELECT id FROM categories WHERE name={name} AND id<>{category_id}"):
+                        abort(409, "分类名称已存在")
+                    query(f"UPDATE categories SET name={name} WHERE id={category_id}")
+                else:
+                    if query(f"SELECT id FROM categories WHERE id={category_id} FOR UPDATE"):
+                        abort(409, "分类编号已存在")
+                    if query(f"SELECT id FROM categories WHERE name={name}"):
+                        abort(409, "分类名称已存在")
+                    query(f"INSERT INTO categories (id,name) VALUES ({category_id},{name})")
+            g.db.commit()
+            return redirect(url_for("categories_admin"))
+        return render_template("library.html", page="categories",
+                               categories=query("SELECT c.id,c.name,COUNT(b.id) FROM categories c "
+                                                "LEFT JOIN books b ON b.category_id=c.id "
+                                                "GROUP BY c.id,c.name ORDER BY c.id"))
+
     @app.route("/admin/readers", methods=["GET", "POST"])
     def readers_admin():
         admin()
