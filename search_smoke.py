@@ -82,8 +82,8 @@ def run(connection, encoder, real_model):
 
     # 新增图书可被检索。
     cursor = connection.cursor()
-    cursor.execute("INSERT INTO authors VALUES (3,'实验作者丙')")
-    cursor.execute("INSERT INTO books VALUES (4,'索引原理',3,1,'讲解 B 树和倒排索引。',1,1,TRUE)")
+    cursor.execute("INSERT INTO authors VALUES (90,'实验作者丙')")
+    cursor.execute("INSERT INTO books VALUES (4,'索引原理',90,1,'讲解 B 树和倒排索引。',1,1,TRUE)")
     connection.commit()
     cursor.close()
     assert top("B 树和倒排索引") == 4
