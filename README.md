@@ -76,6 +76,23 @@ LIBRARY_SEARCH_MODULE=search python web.py serve --db "$DEMO_DB"
 因此同一本书借出后仍可被搜索到，归还后可借量随数据库更新。
 
 
-### 自动化验证
+### 验收查表
+
+激活项目虚拟环境后，在代码目录运行以下命令。默认使用临时库执行 schema.sql 和 seed.sql，打印 SHOW TABLES 的结果和五张业务表的记录。初始化时有 2 位作者、12 本书、5 个分类、3 个用户，借阅表为空。
+
+```bash
+python inspect_tables.py
+python inspect_tables.py --table books
+python inspect_tables.py --table books --id 1
+```
+
+演示网页借还后，可先停止 Web 服务，再传入启动服务时使用的同一个数据库目录，检查实际保存的记录。
+
+```bash
+python inspect_tables.py --db "$DEMO_DB" --table books --id 1
+python inspect_tables.py --db "$DEMO_DB" --table loans
+```
+
+### 自动化测试命令
 
 依次运行 `python smoke.py`、`python search_smoke.py` 和 `python web_smoke.py`，覆盖数据库事务、并发借阅、向量同步、Web 权限与借还流程。使用真实模型时，将后两个命令分别加上 `--model BAAI/bge-small-zh-v1.5`，也可以传入本地模型目录。各测试使用独立临时数据库。
