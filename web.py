@@ -7,10 +7,11 @@ import os
 import secrets
 from pathlib import Path
 
-from flask import Flask, abort, g, jsonify, redirect, render_template, request, session, url_for
+from flask import Flask, abort, flash, g, jsonify, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from loans import LoanError, borrow, close_loan, renew
+from loans import MAX_EXTENSION_DAYS, renewal_limit, renew_for_self
+from loans import LoanError, borrow, borrow_for_self, close_loan, renew, return_for_self
 
 
 def query(sql):
@@ -75,8 +76,32 @@ def create_app(connect, secret_key, semantic_search=None):
             value = value.replace(tzinfo=timezone.utc)
         return value.astimezone(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
 
+    @app.after_request
+    def prevent_private_cache(response):
+        # 个人记录和管理页不能直接使用旧的 HTTP 缓存，访问时需要重新经过服务器。
+        if request.endpoint != "static":
+            response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+    def direct_navigation():
+        # 地址栏粘贴、书签、外站跳入均视为新入口。使用浏览器提供的请求来源，
+        # 而不是试图读取剪贴板。来源判断只影响导航，权限仍由账号和角色决定。
+        site = request.headers.get("Sec-Fetch-Site")
+        if site is not None:
+            return site != "same-origin"
+        # 旧浏览器可能没有 Fetch Metadata，用完整站点前缀比较（包含端口和末尾斜线）。
+        # 普通 API 客户端仍按原有的会话认证和 401/403 规则处理。
+        if request.path.startswith("/api/") and "text/html" not in request.accept_mimetypes:
+            return False
+        return not (request.referrer or "").startswith(request.host_url)
+
     @app.before_request
     def load_session():
+        # 直接打开受保护链接时，即使浏览器已有登录 Cookie，也先显示登录表单。
+        # 不主动注销其他标签页。站内菜单、查询表单和登录后的跳转仍正常工作。
+        if (request.method == "GET" and request.endpoint not in ("login", "register", "static")
+                and direct_navigation()):
+            return redirect(url_for("login"))
         g.db = connect()
         g.user = None
         if "user_id" in session:
@@ -91,7 +116,7 @@ def create_app(connect, secret_key, semantic_search=None):
             token = request.headers.get("X-CSRF-Token") or request.form.get("csrf", "")
             if not hmac.compare_digest(token.encode(), session["csrf"].encode()):
                 abort(403, "请求校验失败")
-        if request.endpoint not in ("login", "static") and not g.user:
+        if request.endpoint not in ("login", "register", "static") and not g.user:
             if request.path.startswith("/api/"):
                 abort(401, "请先登录")
             return redirect(url_for("login"))
@@ -141,9 +166,50 @@ def create_app(connect, secret_key, semantic_search=None):
             if rows and check_password_hash(rows[0][1], supplied):
                 session.clear()
                 session["user_id"] = int(rows[0][0])
-                return redirect("/")
+                return redirect("/catalog")
             return render_template("library.html", page="login", message="用户名或密码错误"), 401
         return render_template("library.html", page="login")
+
+    @app.route("/register", methods=["GET", "POST"])
+    def register():
+        # 注册表单只收用户名和密码，角色、编号和启用状态全部由服务器决定。
+        if request.method == "GET":
+            return render_template("library.html", page="register")
+        name = request.form.get("username", "").strip()
+        secret = request.form.get("password", "")
+
+        def reject(message, status=400):
+            return render_template("library.html", page="register", username=name, message=message), status
+
+        if not name or len(name) > 80 or not name.isprintable():
+            return reject("请输入 1 至 80 个可显示字符作为用户名")
+        if not 8 <= len(secret) <= 128:
+            return reject("密码须为 8 至 128 个字符")
+        if secret != request.form.get("confirm"):
+            return reject("两次输入的密码不一致")
+        username = literal(name)
+        g.db.rollback()
+        query("START TRANSACTION")
+        try:
+            if query(f"SELECT id FROM users WHERE username={username}"):
+                g.db.rollback()
+                return reject("用户名已被使用，请换一个用户名", 409)
+            # 原库的 users.id 不是自增列。使用八位编号，保留管理员手工编号和旧账号。
+            reader_id = 10000000 + secrets.randbelow(90000000)
+            while query(f"SELECT id FROM users WHERE id={reader_id}"):
+                reader_id = 10000000 + secrets.randbelow(90000000)
+            query("INSERT INTO users (id,username,role,active) "
+                  f"VALUES ({reader_id},{username},'reader',TRUE)")
+            store_password(reader_id, secret)
+            g.db.commit()
+        except Exception:
+            # 并发同名注册由用户名唯一约束兜底，凭据写入失败也不会留下半个账号。
+            g.db.rollback()
+            if query(f"SELECT id FROM users WHERE username={username}"):
+                return reject("用户名已被使用，请换一个用户名", 409)
+            raise
+        flash("注册成功，请使用新账号登录。")
+        return redirect(url_for("login"))
 
     @app.post("/logout")
     def logout():
@@ -175,13 +241,20 @@ def create_app(connect, secret_key, semantic_search=None):
         return rows
 
     @app.get("/")
+    def entry():
+        # 分享站点根地址时固定打开登录页。兼容旧版带筛选条件的目录链接。
+        if request.args:
+            return catalog()
+        return redirect(url_for("login"))
+
+    @app.get("/catalog", endpoint="catalog_page")
     @app.get("/search")
     @app.get("/api/books/search")
     def catalog():
         term = field(request.args, "q", 200, False)
         category = request.args.get("category", "")
         available = request.args.get("available") == "1"
-        search = request.path != "/"
+        search = request.path not in ("/", "/catalog")
         ids = None
         title = field(request.args, "title", 200, False)
         author = field(request.args, "author", 120, False)
@@ -221,7 +294,9 @@ def create_app(connect, secret_key, semantic_search=None):
         if request.path.startswith("/api/"):
             keys = ("id", "title", "reader", "borrowed_at", "due_at", "status", "renewals", "closed_at")
             return jsonify([dict(zip(keys, row)) for row in rows])
-        return render_template("library.html", page="mine", records=rows)
+        limits = {row[0]: renewal_limit(row[4], row[6]) for row in rows if row[5] == "open"}
+        return render_template("library.html", page="mine", records=rows,
+                               limits=limits, max_days=MAX_EXTENSION_DAYS)
 
     @app.get("/admin/loans")
     def lending():
@@ -233,6 +308,42 @@ def create_app(connect, secret_key, semantic_search=None):
                                            "l.status='open' AND l.due_at<UTC_TIMESTAMP() THEN 1 ELSE 0 END) "
                                            "FROM books b LEFT JOIN loans l ON l.book_id=b.id "
                                            "GROUP BY b.id,b.title ORDER BY COUNT(l.id) DESC,b.id"))
+
+    @app.post("/me/loans")
+    def self_borrow():
+        # 读者自助只能提交书号。管理员代借仍由原 /api/loans 接口办理。
+        if g.user[2] != "reader":
+            abort(403, "仅限读者本人借阅")
+        data = payload()
+        if "reader_id" in data or "actor_id" in data:
+            abort(403, "自助借阅不能指定其他用户")
+        book_id = number(data.get("book_id"))
+        g.db.rollback()
+        borrow_for_self(g.db, int(g.user[0]), book_id)
+        flash("借阅成功，请在下方查看应还日期。")
+        return redirect("/me/loans")
+
+    @app.post("/me/loans/<int:loan_id>/renew")
+    def self_renew(loan_id):
+        # 只接收延期天数，借阅归属和原到期日均从数据库读取。
+        data = payload()
+        if g.user[2] != "reader" or any(key in data for key in ("reader_id", "actor_id", "due_at")):
+            abort(403, "只能为本人借阅的图书申请延期")
+        days = number(data.get("days"), 1, MAX_EXTENSION_DAYS)
+        g.db.rollback()
+        due = renew_for_self(g.db, int(g.user[0]), number(loan_id), days)
+        flash(f"已延期 {days} 天，请于北京时间 {beijing_time(due)} 前归还。")
+        return redirect("/me/loans")
+
+    @app.post("/me/loans/<int:loan_id>/return")
+    def self_return(loan_id):
+        # 只接受当前会话的读者身份。网址中的流水号还需在事务中核对归属和状态。
+        if g.user[2] != "reader" or any(key in payload() for key in ("reader_id", "actor_id", "status")):
+            abort(403, "只能归还本人借阅的图书")
+        g.db.rollback()
+        return_for_self(g.db, int(g.user[0]), number(loan_id))
+        flash("还书成功，图书已归还，库存已更新。")
+        return redirect("/me/loans")
 
     @app.post("/api/loans")
     def borrow_book():

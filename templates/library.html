@@ -9,21 +9,31 @@
 {% for id, name in items %}<option value="{{ id }}" {% if id|string == selected|string %}selected{% endif %}>{{ name }}</option>{% endfor %}
 {% endmacro %}
 <header><div class="bar"><strong>智能图书馆</strong>
-{% if g.user %}
-<nav><a href="/">图书目录</a><a href="/search">找书</a><a href="/me/loans">我的借阅</a>
+{% if g.user and page not in ['login', 'register'] %}
+<nav><a href="/catalog">图书目录</a><a href="/search">找书</a><a href="/me/loans">我的借阅</a>
 {% if g.user[2] == 'admin' %}<a href="/admin/books">图书管理</a><a href="/admin/readers">读者管理</a><a href="/admin/loans">借阅办理</a>{% endif %}</nav>
 <form action="/logout" method="post">{{ csrf() }}<span>{{ g.user[1] }}</span> <button class="secondary">退出</button></form>
 {% endif %}</div></header>
 <main>
+{% for notice in get_flashed_messages() %}<p class="notice" role="status">{{ notice }}</p>{% endfor %}
 {% if message %}<p role="alert" class="alert">{{ message }}</p>{% endif %}
 {% if page == 'error' %}
-<a href="{{ '/' if g.user else '/login' }}">返回{{ '图书目录' if g.user else '登录' }}</a>
+<a href="{{ '/catalog' if g.user else '/login' }}">返回{{ '图书目录' if g.user else '登录' }}</a>
 {% elif page == 'login' %}
 <section class="panel signin"><h1>登录图书馆</h1>
 <form method="post" class="stack">{{ csrf() }}
 <label>用户名<input name="username" autocomplete="username" required maxlength="80"></label>
 <label>密码<input name="password" type="password" autocomplete="current-password" required maxlength="128"></label>
-<button>登录</button></form></section>
+<button>登录</button></form>
+<p class="switch">还没有账号？ <a href="/register">注册读者账号</a></p></section>
+{% elif page == 'register' %}
+<section class="panel signin"><h1>注册读者账号</h1>
+<form method="post" class="stack">{{ csrf() }}
+<label>用户名<input name="username" value="{{ username|default('') }}" autocomplete="username" maxlength="80" required></label>
+<label>密码<input type="password" name="password" autocomplete="new-password" placeholder="8 至 128 个字符" minlength="8" maxlength="128" required></label>
+<label>确认密码<input type="password" name="confirm" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+<button>注册</button></form>
+<p class="switch">已有账号？ <a href="/login">返回登录</a></p></section>
 {% elif page in ['catalog', 'search'] %}
 <h1>{{ '语义找书' if page == 'search' and semantic else ('关键词找书' if page == 'search' else '图书目录') }}</h1>
 {% if search_warning %}<p role="status">{{ search_warning }}</p>{% endif %}
@@ -35,7 +45,13 @@
 <button>查询</button></form>
 <div class="grid">{% for id,title,author,category,available,total,description,visible,author_id,category_id in books %}
 <article class="panel book"><small>{{ category }} · {{ author }}</small><h2>{{ title }}</h2><p>{{ description }}</p>
-<strong class="{{ 'good' if available else 'muted' }}">{{ '可借 ' ~ available ~ ' 册' if available else '不可借' }}</strong><small> / 馆藏 {{ total }} 册</small></article>
+<strong class="{{ 'good' if available else 'muted' }}">{{ '可借 ' ~ available ~ ' 册' if available else '不可借' }}</strong><small> / 馆藏 {{ total }} 册</small>
+{# 目录和搜索结果共用此处。表单只提交书号，借阅人由后端根据登录身份确定。 #}
+{% if g.user[2] == 'reader' %}
+<form action="/me/loans" method="post" class="self-borrow">{{ csrf() }}
+<button name="book_id" value="{{ id }}" {% if not available %}disabled{% endif %}>{{ '立即借阅' if available else '暂无可借库存' }}</button>
+</form>
+{% endif %}</article>
 {% else %}<p>没有找到符合条件的图书。</p>{% endfor %}</div>
 {% elif page in ['books','readers'] %}
 {% set book_page = page == 'books' %}
@@ -70,16 +86,35 @@
 <button {% if not books or not readers %}disabled{% endif %}>办理借出</button></form>
 {% endif %}
 {% if page == "lending" %}<details class="panel"><summary>借阅统计</summary><div class="table"><table><thead><tr><th>图书</th><th>累计借阅</th><th>当前逾期</th></tr></thead><tbody>{% for title, count, overdue in stats %}<tr><td>{{ title }}</td><td>{{ count }}</td><td>{{ overdue }}</td></tr>{% endfor %}</tbody></table></div></details>{% endif %}
+{% if page == 'mine' and g.user[2] == 'reader' %}
+<p class="notice">每笔借阅只能延期一次，从原到期日顺延 1 至 {{ max_days }} 天。逾期后不能延期。选择较短天数后也不能追加。</p>
+{% endif %}
 {% if records %}
 <p class="muted">日期与时间使用北京时间（UTC+8）。</p>
-<div class="panel table"><table><thead><tr><th>编号</th><th>图书</th><th>读者</th><th>借出</th><th>到期</th><th>结案</th><th>状态</th>{% if page == 'lending' %}<th>办理</th>{% endif %}</tr></thead><tbody>
+<div class="panel table"><table><thead><tr><th>编号</th><th>图书</th><th>读者</th><th>借出</th><th>到期</th><th>结案</th><th>状态</th>{% if page == 'lending' or g.user[2] == 'reader' %}<th>办理</th>{% endif %}</tr></thead><tbody>
 {% for id,title,reader,borrowed,due,status,renewals,closed in records %}
 <tr><td>{{ id }}</td><td>{{ title }}</td><td>{{ reader }}</td><td>{{ borrowed|beijing_time }}</td><td>{{ due|beijing_time }}</td><td>{{ closed|beijing_time }}</td>
 <td>{{ {'open':'借阅中','returned':'已归还','lost':'丢失','damaged':'损坏'}.get(status,status) }} · 续借 {{ renewals }} 次</td>
 {% if page == 'lending' %}<td>{% if status == 'open' %}
 <form method="post" action="/api/loans/{{ id }}/close">{{ csrf() }}<button name="status" value="returned">还书</button> <button class="secondary" name="status" value="lost">丢失结案</button> <button class="secondary" name="status" value="damaged">损坏结案</button></form>
 {% if not renewals %}<form method="post" action="/api/loans/{{ id }}/renew">{{ csrf() }}<button class="secondary">续借</button></form>{% endif %}
-{% endif %}</td>{% endif %}</tr>
+{% endif %}</td>
+{% elif g.user[2] == 'reader' %}
+<td>{% if status == 'open' %}
+{% set latest, reason = limits[id] %}
+{% if latest %}
+<form class="extension" method="post" action="{{ url_for('self_renew', loan_id=id) }}">{{ csrf() }}
+<label>延期天数<select name="days" required>
+{% for day in range(1, max_days + 1) %}<option value="{{ day }}" {% if day == max_days %}selected{% endif %}>{{ day }} 天</option>{% endfor %}
+</select></label>
+<small>最晚可延至 {{ latest|beijing_time }}</small>
+<button type="submit" class="secondary">确认延期</button>
+</form>
+{% else %}<small class="extension-reason">{{ reason }}</small>{% endif %}
+<form method="post" action="{{ url_for('self_return', loan_id=id) }}">{{ csrf() }}
+<button type="submit" aria-label="归还《{{ title }}》">还书</button></form>
+{% else %}—{% endif %}</td>
+{% endif %}</tr>
 {% endfor %}</tbody></table></div>
 {% else %}<p>暂无借阅记录。</p>{% endif %}
 {% endif %}

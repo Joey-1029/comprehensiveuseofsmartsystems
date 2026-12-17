@@ -28,11 +28,25 @@ def _admin(cursor, actor_id):
 
 
 def borrow(connection, actor_id, reader_id, book_id):
+    return _borrow(connection, actor_id, reader_id, book_id, self_service=False)
+
+
+def borrow_for_self(connection, user_id, book_id):
+    # 自助入口只有一个身份参数。借阅人和操作人固定为同一个登录用户。
+    return _borrow(connection, user_id, user_id, book_id, self_service=True)
+
+
+def _borrow(connection, actor_id, reader_id, book_id, *, self_service):
     cursor = connection.cursor()
     try:
-        # 借出事务统一提交库存扣减与借阅记录，办理前验证管理员权限。
+        # 借出事务统一提交库存扣减与借阅记录，办理前验证身份和权限。
         cursor.execute("START TRANSACTION")
-        _admin(cursor, actor_id)
+        if self_service:
+            # 下面加锁读取的读者行同时验证当前账号的角色与启用状态。
+            if _id(actor_id) != _id(reader_id):
+                raise LoanError("只能为自己借阅")
+        else:
+            _admin(cursor, actor_id)
         # 锁定读者行，使同一读者的并发借出请求依次检查重复借阅与额度。
         cursor.execute(
             f"SELECT role, active FROM users WHERE id={_id(reader_id)} FOR UPDATE"
@@ -76,16 +90,33 @@ def borrow(connection, actor_id, reader_id, book_id):
     finally:
         cursor.close()
 
-
 def close_loan(connection, actor_id, loan_id, status="returned"):
+    return _close_loan(connection, actor_id, loan_id, status, self_service=False)
+
+
+def return_for_self(connection, user_id, loan_id):
+    # 读者入口只能按正常归还办理，不能通过表单选择丢失或损坏。
+    return _close_loan(connection, user_id, loan_id, "returned", self_service=True)
+
+
+def _close_loan(connection, actor_id, loan_id, status, *, self_service):
     if status not in ("returned", "lost", "damaged"):
         raise LoanError("无效的结案状态")
     cursor = connection.cursor()
     try:
         cursor.execute("START TRANSACTION")
-        _admin(cursor, actor_id)
+        owner = ""
+        if self_service:
+            # 与借书保持一致，先锁定读者并核对启用状态，再按本人编号锁定借阅记录。
+            cursor.execute(f"SELECT role,active FROM users WHERE id={_id(actor_id)} FOR UPDATE")
+            reader = cursor.fetchone()
+            if not reader or reader[0] != "reader" or not reader[1] or status != "returned":
+                raise LoanError("无法办理自助还书")
+            owner = f" AND reader_id={actor_id}"
+        else:
+            _admin(cursor, actor_id)
         # 锁定借阅记录。只有 open 状态可结案，防止同一记录重复还书。
-        cursor.execute(f"SELECT book_id,status FROM loans WHERE id={_id(loan_id)} FOR UPDATE")
+        cursor.execute(f"SELECT book_id,status FROM loans WHERE id={_id(loan_id)}{owner} FOR UPDATE")
         loan = cursor.fetchone()
         if loan is None or loan[1] != "open":
             raise LoanError("借阅记录不存在或已结案")
@@ -115,19 +146,52 @@ def close_loan(connection, actor_id, loan_id, status="returned"):
 
 
 def renew(connection, actor_id, loan_id):
+    return _renew(connection, actor_id, loan_id, MAX_EXTENSION_DAYS, self_service=False)
+
+
+MAX_EXTENSION_DAYS = 14
+
+
+def renewal_limit(due, renewals):
+    # 页面预览和事务内复核使用同一个规则，避免读者与管理员各续借一次。
+    if _date(due) < _now():
+        return None, "已逾期，请尽快还书"
+    if renewals >= 1:
+        return None, "已续借 1 次，不能再次延期"
+    return _date(due) + timedelta(days=MAX_EXTENSION_DAYS), ""
+
+
+def renew_for_self(connection, user_id, loan_id, days):
+    return _renew(connection, user_id, loan_id, days, self_service=True)
+
+
+def _renew(connection, actor_id, loan_id, days, *, self_service):
+    if type(days) is not int or not 1 <= days <= MAX_EXTENSION_DAYS:
+        raise LoanError(f"延期天数须为 1 至 {MAX_EXTENSION_DAYS} 天")
     cursor = connection.cursor()
     try:
         cursor.execute("START TRANSACTION")
-        _admin(cursor, actor_id)
+        owner = ""
+        if self_service:
+            cursor.execute(f"SELECT role,active FROM users WHERE id={_id(actor_id)} FOR UPDATE")
+            reader = cursor.fetchone()
+            if not reader or reader[0] != "reader" or not reader[1]:
+                raise LoanError("无法办理自助续借")
+            owner = f" AND reader_id={actor_id}"
+        else:
+            _admin(cursor, actor_id)
         # 锁定记录并检查结案、逾期和续借次数，同一记录最多续借一次。
         cursor.execute(
-            f"SELECT status,due_at,renewals FROM loans WHERE id={_id(loan_id)} FOR UPDATE"
+            f"SELECT status,due_at,renewals FROM loans WHERE id={_id(loan_id)}{owner} FOR UPDATE"
         )
         loan = cursor.fetchone()
-        if loan is None or loan[0] != "open" or _date(loan[1]) < _now() or loan[2] >= 1:
-            raise LoanError("借阅已结案、已逾期或已续借")
-        # 从原到期日延长 14 天，库存和借出时间保持原值。
-        due_at = _date(loan[1]) + timedelta(days=14)
+        if loan is None or loan[0] != "open":
+            raise LoanError("借阅记录不存在或已结案")
+        _, reason = renewal_limit(loan[1], loan[2])
+        if reason:
+            raise LoanError(reason)
+        # 从原到期日最多延长 14 天，库存和借出时间保持原值。
+        due_at = _date(loan[1]) + timedelta(days=days)
         cursor.execute(
             f"UPDATE loans SET due_at='{due_at}', renewals=renewals+1 WHERE id={loan_id}"
         )

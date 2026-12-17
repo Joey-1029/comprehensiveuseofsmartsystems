@@ -32,3 +32,17 @@ summary { cursor: pointer; font-weight: bold; }
 table { width: 100%; border-collapse: collapse; text-align: left; }
 th, td { padding: .65rem; border-bottom: 1px solid #dce3dc; }
 td form { display: inline-block; margin: .15rem; }
+
+.signin .stack button, .self-borrow button { width: 100%; }
+.switch { text-align: center; color: #51645b; margin: 1.25rem 0 .15rem; }
+.switch a { color: #175e4c; font-weight: bold; }
+.notice { background: #dcefe5; color: #174936; padding: 1rem; border-radius: 8px; }
+.self-borrow { margin-top: 1rem; }
+.book { display: flex; flex-direction: column; align-items: start; }
+.book p { flex: 1; }
+.self-borrow { align-self: stretch; }
+button:enabled:hover { filter: brightness(1.12); }
+
+td form.extension { display: grid; gap: .45rem; min-width: 10rem; margin-bottom: .45rem; }
+.extension label { display: flex; align-items: center; justify-content: space-between; }
+.extension-reason { display: block; margin: .35rem 0; }

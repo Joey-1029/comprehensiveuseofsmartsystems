@@ -34,6 +34,8 @@ def run(model=None):
 
     def login(username):
         client = app.test_client()
+        # 普通菜单访问来自本站。下面再单独模拟地址栏粘贴和跨站打开。
+        client.environ_base["HTTP_SEC_FETCH_SITE"] = "same-origin"
         assert client.get("/api/me/loans").status_code == 401
         assert client.get("/login").status_code == 200
         data = dict(username=username, password="wrong", csrf=csrf(client))
@@ -61,6 +63,82 @@ def run(model=None):
                 category_id=1, total=1).status_code == 302
     assert form(admin, "/admin/readers", id=4, username="reader_c",
                 password="test-password", active=1).status_code == 302
+    # 新账号只在临时库中创建；验证复制入口、注册、越权拦截、本人借书和管理员归还。
+    guest = app.test_client()
+    assert guest.get("/").location == "/login"
+    assert "注册读者账号" in guest.get("/login").text
+    assert guest.get("/register").status_code == 200
+    signup = dict(username="self_reader", password="test-password", role="admin", id=1)
+    assert guest.post("/register", data=signup).status_code == 403
+    assert form(guest, "/register", **signup, confirm="mismatch").status_code == 400
+    assert form(guest, "/register", **signup, confirm="test-password").location == "/login"
+    assert form(guest, "/register", **signup, confirm="test-password").status_code == 409
+    reader = login("self_reader")
+    assert reader.get("/").location == "/login"
+    direct = {"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate", "Accept": "text/html"}
+    for client, path in ((reader, "/me/loans"), (reader, "/catalog"),
+                         (reader, "/search?q=事务"), (admin, "/admin/loans"),
+                         (admin, "/admin/readers"), (reader, "/api/me/loans")):
+        assert client.get(path).status_code == 200
+        response = client.get(path, headers=direct)
+        assert response.status_code == 302 and response.location == "/login"
+        assert "no-store" in response.headers["Cache-Control"]
+        assert "登录图书馆" in client.get(path, headers=direct, follow_redirects=True).text
+        assert client.get(path, headers={"Sec-Fetch-Site": "cross-site"}).location == "/login"
+        assert client.get(path).status_code == 200
+    reader.environ_base.pop("HTTP_SEC_FETCH_SITE")
+    assert reader.get("/me/loans").location == "/login"
+    assert reader.get("/me/loans", headers={"Referer":"http://localhost/catalog"}).status_code == 200
+    reader.environ_base["HTTP_SEC_FETCH_SITE"] = "same-origin"
+    assert "复制登录链接" not in reader.get("/login").text
+    assert "登录图书馆" in reader.get("/login").text
+    assert reader.get("/admin/loans").status_code == 403
+    assert "立即借阅" in reader.get("/catalog").text
+    assert "立即借阅" in reader.get("/search").text
+    assert form(reader, "/me/loans", reader_id=2, book_id=2).status_code == 403
+    assert form(reader, "/me/loans", book_id=9).status_code == 409
+    assert form(reader, "/me/loans", book_id=2).location == "/me/loans"
+    assert form(reader, "/me/loans", book_id=2).status_code == 409
+    own = reader.get("/api/me/loans").json
+    assert len(own) == 1 and own[0]["reader"] == "self_reader"
+    assert first.get("/api/me/loans").json == []
+    assert form(admin, "/me/loans", book_id=2).status_code == 403
+    # 自助还书：验证本人操作、重复请求、库存和历史记录，以及伪造结案状态的拦截。
+    target = f"/me/loans/{own[0]['id']}/return"
+    assert target in reader.get("/me/loans").text
+    assert reader.post(target).status_code == 403
+    assert form(first, target).status_code == 409
+    assert form(reader, target, status="lost").status_code == 403
+    def stock():
+        return next(b["available"] for b in reader.get("/api/books/search").json if b["id"] == 2)
+    # 读者自助延期：非法天数、他人记录、过期和第二次申请都不允许。
+    from email.utils import parsedate_to_datetime
+    from unittest.mock import patch
+    from datetime import datetime, timedelta
+    renew_path = f"/me/loans/{own[0]['id']}/renew"
+    assert renew_path in reader.get("/me/loans").text
+    assert form(first, renew_path, days=14).status_code == 409
+    assert reader.post(renew_path, data={"days": 14}).status_code == 403
+    for invalid in (0, 15, -1, "1.5"):
+        assert form(reader, renew_path, days=invalid).status_code == 400
+    with patch("loans._now", return_value=datetime(2099, 1, 1)):
+        assert "已逾期" in reader.get("/me/loans").text
+        assert form(reader, renew_path, days=1).status_code == 409
+    assert form(reader, renew_path, days=14).location == "/me/loans"
+    updated = reader.get("/api/me/loans").json[0]
+    assert updated["renewals"] == 1
+    assert parsedate_to_datetime(updated["due_at"]) - parsedate_to_datetime(own[0]["due_at"]) == timedelta(days=14)
+    assert "不能再次延期" in reader.get("/me/loans").text
+    assert form(reader, renew_path, days=1).status_code == 409
+    assert post(admin, f"/api/loans/{own[0]['id']}/renew").status_code == 409
+    assert stock() == 2
+    assert form(reader, target).location == "/me/loans"
+    history = reader.get("/me/loans").text
+    assert "还书成功" in history and "已归还" in history and target not in history
+    assert form(reader, target).status_code == 409
+    assert form(admin, f"/api/loans/{own[0]['id']}/close").status_code == 409
+    assert stock() == 3
+    assert form(reader, renew_path, days=1).status_code == 409
     third = login("reader_c")
     assert form(admin, "/admin/readers", mode="edit", id=4, username="reader_c").status_code == 302
     assert third.get("/api/me/loans").status_code == 401
