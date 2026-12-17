@@ -102,3 +102,43 @@ python seed_authors.py --db ~/library-web-db
 伪造操作者、跨读者查询、非法编号、库存不足、续借、还书和损坏结案。
 数据库回归覆盖最后一册的并发借阅。当前电脑可直接激活已安装的环境
 `source ~/.venvs/smart-library/bin/activate`。
+
+## 语义检索（已接入）
+
+`search.py` 提供 `semantic_search(connection, term)`，返回按余弦相似度排序的整数图书 ID。实现要点：
+
+- 编码文本为「书名。作者名。分类名。简介」，标题放最前，避免 512 截断时丢书名；`fingerprint` 用 `\x1f` 连接四段后取 SHA-256。
+- 模型 `BAAI/bge-small-zh-v1.5`，取 `last_hidden_state[:, 0]`（CLS）再 L2 归一化，512 维。
+- 向量表 `book_vectors(book_id, fingerprint, embedding VECTOR(512), updated_at)`，`CREATE VECTOR INDEX ... WITH (DISTANCE=cosine, TYPE=hnsw, LIB=vsag)`；近似查询为空时退回不带 `APPROXIMATE` 的精确扫描。
+- 检索前 `reconcile` 按指纹增量同步：新增/改书名、作者、分类、简介自动重编码，删书删向量行；失败整体回滚。
+- 默认阈值 `1.0 - distance >= 0.45`（`LIBRARY_SEARCH_MIN_SCORE` 可调），`limit=10`，候选数 `max(limit*3, 20)`。
+- 向量只负责语义距离；可见性、分类、可借量由 Web 层读 `books` 表的实时值，所以借出后仍能搜到但显示「不可借」，还书后立即恢复。
+
+启动语义检索需要两个环境变量和本地模型：
+
+```bash
+pip install -r requirements-search.txt
+export LIBRARY_SEARCH_MODULE=search
+export LIBRARY_SEARCH_MODEL=$HOME/models/bge-small-zh-v1.5
+python web.py serve --db ~/library-web-db
+```
+
+索引维护命令（`--db` 指向同一个库目录）：
+
+```bash
+python search_index.py status --db ~/library-web-db   # 查看 stale/pending
+python search_index.py sync   --db ~/library-web-db   # 增量同步
+python search_index.py rebuild --db ~/library-web-db  # 全量重建
+```
+
+`python search_smoke.py` 覆盖编码、指纹、建表建索引、增量同步与阈值过滤。
+不设置 `LIBRARY_SEARCH_MODULE` 时页面退回关键词检索，其他功能不受影响。
+
+## 一键启动（Windows + WSL）
+
+`run/` 目录存放本机用的启动入口，见 `run/README.md`：
+
+- `run/serve-library.sh`：在 WSL 内启动服务，路径由脚本自身位置推导，可用 `LIBRARY_VENV`、`LIBRARY_DB`、`LIBRARY_SEARCH_MODEL`、`LIBRARY_PORT` 覆盖。
+- `run/启动图书馆.cmd` / `run/停止图书馆.cmd`：双击入口，使用前改顶部 `DIST`（WSL 发行版名）与 `REPO_WSL`（本仓库在 WSL 中的路径）。
+
+两点约束：数据库必须放在 WSL 的 Linux 文件系统上（SeekDB 在 `/mnt/<drive>` 上开库会报 `seekdb_open code=-1`）；服务必须由 `wsl.exe` 进程持有，不能 `nohup ... &` 后断开会话，否则 WSL 空闲关机会连端口转发一起消失。
